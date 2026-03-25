@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Street Escape</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#06060f;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;font-family:monospace}
+#gc{display:block;border-radius:12px 12px 0 0;background:#1a1a1a}
+#hud{background:#111;border-radius:0 0 12px 12px;padding:8px 16px;display:flex;justify-content:space-between;align-items:center;font-family:monospace;color:#fff;font-size:13px;border-top:1px solid #222}
+#hud b{font-size:15px}
+#wrapper{position:relative}
+#ov{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,0.85);border-radius:12px 12px 0 0;color:#fff;gap:10px;text-align:center;padding:20px}
+#ov h2{font-size:26px;font-weight:500}
+#ov p{font-size:13px;color:#aaa;line-height:1.7}
+#ov .warn{font-size:12px;color:#f88;margin-top:4px}
+#sbtn{background:transparent;border:1px solid rgba(255,255,255,0.35);color:#fff;padding:9px 26px;border-radius:8px;font-size:14px;cursor:pointer;font-family:monospace;margin-top:4px}
+#sbtn:hover{background:rgba(255,255,255,0.1)}
+.hitem{display:flex;flex-direction:column;align-items:center;gap:2px}
+.hlabel{font-size:10px;color:#888;text-transform:uppercase;letter-spacing:1px}
+#wantedBar{display:flex;gap:3px}
+.star{width:12px;height:12px;background:#333;clip-path:polygon(50% 0%,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%)}
+.star.on{background:#f4c542}
+</style>
+</head>
+<body>
+<div id="wrapper">
+  <canvas id="gc"></canvas>
+  <div id="ov">
+    <h2>Street Escape</h2>
+    <p>You're a getaway driver — outrun the cops!<br>Collect cash bags, dodge roadblocks, survive as long as you can.</p>
+    <p><b style="color:#fff;font-weight:500">Arrow keys / WASD</b> — steer &nbsp;|&nbsp; <b style="color:#fff;font-weight:500">Space</b> — nitro boost</p>
+    <p class="warn">Mobile: swipe left/right to steer, tap to nitro</p>
+    <button id="sbtn">Start Engine</button>
+  </div>
+</div>
+<div id="hud">
+  <div class="hitem"><span class="hlabel">Speed</span><b id="spd">0</b></div>
+  <div class="hitem"><span class="hlabel">Cash</span><b id="cash">$0</b></div>
+  <div class="hitem"><span class="hlabel">Wanted</span><div id="wantedBar"></div></div>
+  <div class="hitem"><span class="hlabel">Nitro</span><b id="nitro">100%</b></div>
+  <div class="hitem"><span class="hlabel">Distance</span><b id="dist">0m</b></div>
+</div>
+
+<script>
+const C=document.getElementById('gc'),ctx=C.getContext('2d');
+const ov=document.getElementById('ov');
+const spdEl=document.getElementById('spd'),cashEl=document.getElementById('cash');
+const nitroEl=document.getElementById('nitro'),distEl=document.getElementById('dist');
+const wantedBar=document.getElementById('wantedBar');
+
+function rsz(){const w=Math.min(window.innerWidth-16,700);C.width=w;C.height=Math.round(w*0.65);}
+rsz();
+
+const ROAD_W=()=>C.width*0.55;
+const LANE_W=()=>ROAD_W()/3;
+
+let state='idle',keys={},frame,lastT=0,lastT2=0;
+let player,cops,obstacles,cash_bags,particles,roadLines,score,distance,wanted,nitroFuel,gameSpeed,spawnTimer,wantedTimer,nitroActive;
+
+function initGame(){
+  score=0;distance=0;wanted=1;nitroFuel=100;gameSpeed=3;spawnTimer=0;wantedTimer=0;nitroActive=0;
+  player={x:C.width/2,y:C.height-100,w:22,h:36,crash:0,nitroTrail:[]};
+  cops=[];obstacles=[];cash_bags=[];particles=[];
+  roadLines=Array.from({length:12},(_,i)=>({y:i*(C.height/6),lane:Math.floor(Math.random()*3)}));
+  updateWantedBar();
+  spawnCop();
+}
+
+function updateWantedBar(){
+  wantedBar.innerHTML='';
+  for(let i=0;i<5;i++){const s=document.createElement('div');s.className='star'+(i<wanted?' on':'');wantedBar.appendChild(s);}
+}
+
+function laneX(l){return (C.width-ROAD_W())/2+LANE_W()*l+LANE_W()/2;}
+
+function spawnCop(){
+  cops.push({x:laneX(Math.floor(Math.random()*3)),y:-60,w:20,h:34,speed:gameSpeed*0.85+wanted*0.3});
+}
+
+function spawnObstacle(){
+  const types=['barrier','cone','barrel'];
+  const t=types[Math.floor(Math.random()*types.length)];
+  obstacles.push({x:laneX(Math.floor(Math.random()*3)),y:-40,w:t==='barrier'?60:18,h:t==='barrier'?14:20,type:t});
+}
+
+function spawnCash(){
+  cash_bags.push({x:laneX(Math.floor(Math.random()*3)),y:-30,w:18,h:18,val:50+Math.floor(Math.random()*100)});
+}
+
+function particle(x,y,color,n){
+  n=n||10;
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,s=Math.random()*4+1;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:30+Math.random()*20,color,r:Math.random()*3+1});
+  }
+}
+
+function drawCar(x,y,w,h,body,roof,crashed){
+  ctx.save();ctx.translate(x,y);
+  if(crashed&&Math.floor(Date.now()/60)%2===0){ctx.restore();return;}
+  ctx.fillStyle=body;
+  ctx.beginPath();ctx.roundRect(-w/2,-h/2,w,h,4);ctx.fill();
+  ctx.fillStyle=roof;
+  ctx.beginPath();ctx.roundRect(-w/2+3,-h/2+6,w-6,h*0.45,3);ctx.fill();
+  ctx.fillStyle='rgba(150,220,255,0.6)';
+  ctx.beginPath();ctx.roundRect(-w/2+5,-h/2+8,w-10,h*0.28,2);ctx.fill();
+  ctx.fillStyle='#222';
+  ctx.fillRect(-w/2+2,-h/2,5,6);ctx.fillRect(w/2-7,-h/2,5,6);
+  ctx.fillRect(-w/2+2,h/2-6,5,6);ctx.fillRect(w/2-7,h/2-6,5,6);
+  ctx.restore();
+}
+
+function drawCop(c){
+  ctx.save();ctx.translate(c.x,c.y);
+  ctx.fillStyle='#1a3a8a';
+  ctx.beginPath();ctx.roundRect(-c.w/2,-c.h/2,c.w,c.h,4);ctx.fill();
+  ctx.fillStyle='#2255cc';
+  ctx.beginPath();ctx.roundRect(-c.w/2+3,-c.h/2+6,c.w-6,c.h*0.45,3);ctx.fill();
+  const t=Date.now();
+  ctx.fillStyle=Math.floor(t/180)%2===0?'#f00':'#00f';
+  ctx.beginPath();ctx.roundRect(-c.w/2+4,-c.h/2-5,8,5,2);ctx.fill();
+  ctx.fillStyle=Math.floor(t/180)%2===1?'#f00':'#00f';
+  ctx.beginPath();ctx.roundRect(c.w/2-12,-c.h/2-5,8,5,2);ctx.fill();
+  ctx.fillStyle='#222';
+  ctx.fillRect(-c.w/2+2,c.h/2-6,5,6);ctx.fillRect(c.w/2-7,c.h/2-6,5,6);
+  ctx.fillRect(-c.w/2+2,-c.h/2,5,6);ctx.fillRect(c.w/2-7,-c.h/2,5,6);
+  ctx.restore();
+}
+
+function drawObstacle(o){
+  ctx.save();ctx.translate(o.x,o.y);
+  if(o.type==='barrier'){
+    ctx.fillStyle='#f80';ctx.fillRect(-o.w/2,-o.h/2,o.w,o.h);
+    ctx.fillStyle='#fff';
+    for(let i=0;i<4;i++)if(i%2===0)ctx.fillRect(-o.w/2+i*(o.w/4),-o.h/2,o.w/4,o.h);
+  }else if(o.type==='cone'){
+    ctx.fillStyle='#f40';ctx.beginPath();ctx.moveTo(0,-o.h/2);ctx.lineTo(o.w/2,o.h/2);ctx.lineTo(-o.w/2,o.h/2);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#fff';ctx.fillRect(-o.w/2,0,o.w,4);
+  }else{
+    ctx.fillStyle='#666';ctx.beginPath();ctx.arc(0,0,o.w/2,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#444';ctx.beginPath();ctx.arc(0,0,o.w/2-4,0,Math.PI*2);ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCashBag(c){
+  ctx.save();ctx.translate(c.x,c.y);
+  ctx.fillStyle='#2a9';ctx.beginPath();ctx.roundRect(-c.w/2,-c.h/2,c.w,c.h,4);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 13px monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('$',0,0);
+  ctx.restore();
+}
+
+function hit(a,b){return Math.abs(a.x-b.x)<(a.w/2+b.w/2)*0.8&&Math.abs(a.y-b.y)<(a.h/2+b.h/2)*0.8;}
+
+function loop(ts){
+  if(state!=='playing')return;
+  frame=requestAnimationFrame(loop);
+  const dt=Math.min((ts-lastT2)/16.67,3);lastT2=ts;
+
+  const rw=ROAD_W(),rx=(C.width-rw)/2;
+  gameSpeed=Math.min(3+distance/1500,9);
+  const spd=nitroActive>0?gameSpeed*1.8:gameSpeed;
+
+  ctx.fillStyle='#1a1a1a';ctx.fillRect(0,0,C.width,C.height);
+  ctx.fillStyle='#2a2a2a';ctx.fillRect(rx,0,rw,C.height);
+  ctx.fillStyle='#3a3a3a';ctx.fillRect(0,0,rx,C.height);ctx.fillRect(rx+rw,0,C.width-rx-rw,C.height);
+
+  ctx.strokeStyle='#555';ctx.lineWidth=2;ctx.setLineDash([6,8]);
+  for(let i=1;i<3;i++){ctx.beginPath();ctx.moveTo(rx+LANE_W()*i,0);ctx.lineTo(rx+LANE_W()*i,C.height);ctx.stroke();}
+  ctx.setLineDash([]);
+  ctx.strokeStyle='#fff';ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(rx,0);ctx.lineTo(rx,C.height);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(rx+rw,0);ctx.lineTo(rx+rw,C.height);ctx.stroke();
+
+  roadLines.forEach(l=>{
+    l.y+=spd*dt;if(l.y>C.height+20)l.y=-20;
+    ctx.fillStyle='#555';ctx.fillRect(rx+LANE_W()*l.lane+LANE_W()/2-2,l.y-12,4,24);
+  });
+
+  if(player.crash>0)player.crash-=dt;
+
+  if(keys['ArrowLeft']||keys['a']||keys['A'])player.x=Math.max(rx+player.w/2+4,player.x-5*dt);
+  if(keys['ArrowRight']||keys['d']||keys['D'])player.x=Math.min(rx+rw-player.w/2-4,player.x+5*dt);
+
+  if((keys[' ']||keys['nitro'])&&nitroFuel>0&&!nitroActive)nitroActive=60;
+  if(nitroActive>0){nitroActive-=dt;nitroFuel=Math.max(0,nitroFuel-1.2*dt);if(nitroFuel<=0)nitroActive=0;}
+  else nitroFuel=Math.min(100,nitroFuel+0.18*dt);
+
+  if(nitroActive>0){
+    player.nitroTrail.push({x:player.x,y:player.y+player.h/2,life:18});
+    player.nitroTrail.forEach(n=>{n.y+=spd*dt*0.4;n.life-=dt;ctx.globalAlpha=Math.max(0,n.life/18);ctx.fillStyle='rgba(80,160,255,0.5)';ctx.beginPath();ctx.arc(n.x,n.y,4+Math.random()*3,0,Math.PI*2);ctx.fill();});
+    player.nitroTrail=player.nitroTrail.filter(n=>n.life>0);
+    ctx.globalAlpha=1;
+  }
+
+  drawCar(player.x,player.y,player.w,player.h,'#e03030','#991a1a',player.crash>30);
+
+  cops.forEach(c=>{
+    c.y+=c.speed*dt*(nitroActive>0?0.55:1);
+    c.x+=(player.x-c.x)*0.012*dt;
+    if(c.x<rx+c.w/2)c.x=rx+c.w/2;
+    if(c.x>rx+rw-c.w/2)c.x=rx+rw-c.w/2;
+    if(hit(player,c)&&player.crash<=0){player.crash=80;particle(player.x,player.y,'#f55',16);wanted=Math.min(5,wanted+1);updateWantedBar();wantedTimer=0;}
+    drawCop(c);
+  });
+
+  obstacles.forEach(o=>{
+    o.y+=spd*dt;
+    if(hit(player,o)&&player.crash<=0){player.crash=60;particle(player.x,player.y,'#fa0',12);wanted=Math.min(5,wanted+1);updateWantedBar();}
+    drawObstacle(o);
+  });
+
+  cash_bags.forEach(c=>{
+    c.y+=spd*dt;
+    if(hit(player,c)){score+=c.val;cashEl.textContent='$'+score;particle(c.x,c.y,'#2d9',8);c.collected=true;}
+    if(!c.collected)drawCashBag(c);
+  });
+
+  particles=particles.filter(p=>{
+    p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt;p.vx*=0.92;p.vy*=0.92;
+    ctx.globalAlpha=Math.max(0,p.life/40);ctx.fillStyle=p.color;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,Math.PI*2);ctx.fill();
+    return p.life>0;
+  });ctx.globalAlpha=1;
+
+  cops=cops.filter(c=>c.y<C.height+60);
+  obstacles=obstacles.filter(o=>o.y<C.height+60);
+  cash_bags=cash_bags.filter(c=>!c.collected&&c.y<C.height+60);
+
+  spawnTimer+=dt;
+  const si=Math.max(60-wanted*8,20);
+  if(spawnTimer>si){
+    spawnTimer=0;
+    if(Math.random()<0.35+wanted*0.1)spawnObstacle();
+    if(cops.length<wanted+1)spawnCop();
+    if(Math.random()<0.4)spawnCash();
+  }
+
+  wantedTimer+=dt;
+  if(wantedTimer>400&&wanted>1){wanted--;updateWantedBar();wantedTimer=0;}
+
+  distance+=spd*dt*0.5;
+  spdEl.textContent=Math.round(60+spd*15)+'km/h';
+  distEl.textContent=Math.round(distance)+'m';
+  nitroEl.textContent=Math.round(nitroFuel)+'%';
+
+  if(player.crash>70){
+    if(ts-lastT>2500){state='idle';cancelAnimationFrame(frame);endGame();}
+  }
+  lastT=ts;
+}
+
+function endGame(){
+  ov.innerHTML='<h2 style="color:#f44">Busted!</h2><p>Distance: '+Math.round(distance)+'m &nbsp;|&nbsp; Cash: $'+score+' &nbsp;|&nbsp; Wanted: '+wanted+' stars</p><button id="sbtn" onclick="startGame()">Try Again</button>';
+  ov.style.display='flex';
+}
+
+function startGame(){
+  ov.style.display='none';state='playing';initGame();lastT2=performance.now();lastT=performance.now();frame=requestAnimationFrame(loop);
+}
+
+document.getElementById('sbtn').onclick=startGame;
+document.addEventListener('keydown',e=>{keys[e.key]=true;if(e.key===' ')e.preventDefault();});
+document.addEventListener('keyup',e=>{keys[e.key]=false;});
+
+let tx0=null;
+C.addEventListener('touchstart',e=>{e.preventDefault();tx0=e.touches[0].clientX;keys['nitro']=true;},{passive:false});
+C.addEventListener('touchmove',e=>{e.preventDefault();if(!tx0)return;const dx=e.touches[0].clientX-tx0;keys['ArrowLeft']=dx<-8;keys['ArrowRight']=dx>8;},{passive:false});
+C.addEventListener('touchend',()=>{keys['ArrowLeft']=false;keys['ArrowRight']=false;keys['nitro']=false;tx0=null;});
+window.addEventListener('resize',rsz);
+</script>
+</body>
+</html>
